@@ -7,9 +7,12 @@ from contextlib import closing
 from http.client import HTTPSConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import html
+import hashlib
+import hmac
 import json
 import re
 import ssl
+from movie_organizer import Organizer
 from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 MAX_BODY = 2 * 1024 * 1024
@@ -101,6 +104,7 @@ def restore_document_policy(text, policy):
 
 
 def make_server(config_dir, token_path, address=('0.0.0.0', 8099)):
+    organizer = Organizer(config_dir, token_path.parent.parent)
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
 
@@ -108,12 +112,14 @@ def make_server(config_dir, token_path, address=('0.0.0.0', 8099)):
             # Request paths may contain short-lived credentials. Do not log them.
             return
 
-        def output(self, status, body, content_type='text/html; charset=utf-8'):
+        def output(self, status, body, content_type='text/html; charset=utf-8', extra_headers=None):
             self.send_response(status)
             self.send_header('Content-Type', content_type)
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
+            for name, value in (extra_headers or {}).items():
+                self.send_header(name, value)
             self.end_headers()
             if self.command != 'HEAD':
                 self.wfile.write(body)
@@ -135,6 +141,70 @@ def make_server(config_dir, token_path, address=('0.0.0.0', 8099)):
                 return
             prefix = ingress + '/ui'
             path = urlsplit(self.path)
+            if path.path.startswith('/organizer'):
+                # Supervisor removes caller-supplied remote-user headers and adds its
+                # authenticated HA identity. This function is restricted to HA admins.
+                groups = self.headers.get('X-Remote-User-Groups', '')
+                user = self.headers.get('X-Remote-User-Id', '')
+                if 'system-admin' not in {x.strip() for x in groups.split(',')} or not user:
+                    self.output(403, b'Home Assistant administrator identity required', 'text/plain')
+                    return
+                key = (token_path.parent / 'credentials.key').read_bytes()
+                nonce = hmac.new(key, ('movie-organizer:' + ingress + ':' + user).encode(), hashlib.sha256).hexdigest()
+                if self.command == 'POST':
+                    try:
+                        browser_headers(self.headers, self.command)
+                        length = int(self.headers.get('Content-Length', '0'))
+                        if length < 0 or length > 16384 or self.headers.get('Transfer-Encoding'):
+                            raise ValueError('Invalid request')
+                        fields = parse_qs(self.rfile.read(length).decode())
+                        if not hmac.compare_digest(fields.get('csrf', [''])[0], nonce):
+                            raise ValueError('Formularen skal genindlæses')
+                        organizer.start(fields.get('action', [''])[0], fields.get('digest', [''])[0])
+                    except (ValueError, OSError) as error:
+                        self.output(400, html.escape(str(error)).encode(), 'text/plain; charset=utf-8')
+                        return
+                    self.send_response(303)
+                    self.send_header('Location', ingress + '/organizer/')
+                    self.send_header('Content-Length', '0')
+                    self.end_headers()
+                    return
+                if self.command not in ('GET', 'HEAD'):
+                    self.output(405, b'Method not allowed', 'text/plain'); return
+                state, plan = organizer.public_state(), organizer.public_plan()
+                refresh = '<meta http-equiv="refresh" content="10">' if state.get('running') else ''
+                def form(action, label):
+                    return ('<form method="post"><input type="hidden" name="csrf" value="' + nonce +
+                            '"><input type="hidden" name="digest" value="' + html.escape(plan['digest'] if plan else '') +
+                            '"><button name="action" value="' + action + '">' + label + '</button></form>')
+                body = ('<!doctype html><html lang="da"><head><meta charset="utf-8">'
+                        '<meta name="referrer" content="same-origin"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+                        refresh + '<title>Filmmapper</title><style>body{font:16px system-ui;max-width:1100px;margin:24px auto;padding:16px}'
+                        'button{padding:12px;margin:8px 0}td,th{padding:8px;border-bottom:1px solid #ccc;text-align:left;overflow-wrap:anywhere}'
+                        'table{width:100%;table-layout:fixed}pre{white-space:pre-wrap}</style></head><body><h1>Filmmapper</h1>'
+                        '<p>Kun den konfigurerede filmmappe. Ingen overskrivning. Brugerstatus gemmes før flytning.</p>'
+                        '<h2>' + html.escape(state.get('phase', '')) + '</h2><pre>' + html.escape(json.dumps(state, ensure_ascii=False, indent=2)) + '</pre>')
+                if not state.get('running'):
+                    body += form('preview', 'Lav flytteliste og sikkerhedskopi')
+                    if plan:
+                        body += form('pilot', 'Prøveflyt én film og kontrollér brugerstatus')
+                        if state.get('pilot_verified'):
+                            body += form('apply', 'Flyt resten og kontrollér brugerstatus')
+                        if state.get('backup'):
+                            body += form('reconcile', 'Genkontrollér scanning og brugerstatus')
+                        if state.get('completed'):
+                            body += form('rollback', 'Rul flytninger tilbage fra journal')
+                if plan:
+                    body += ('<h2>Flytteliste: ' + str(plan['count']) + ' film / ' + str(plan['files']) +
+                             ' filer</h2><p>Allerede i egne mapper: ' + str(plan['dedicated']) + '</p><table>'
+                             '<tr><th>Film</th><th>Fra</th><th>Til</th><th>Tilhørende filer</th></tr>')
+                    for row in plan['groups']:
+                        body += '<tr>' + ''.join('<td>' + html.escape(str(value)) + '</td>' for value in
+                                                 (row['title'], row['from'], row['to'], len(row['files']) - 1)) + '</tr>'
+                    body += '</table><h2>Springes over</h2><pre>' + html.escape(json.dumps(plan['skipped'], ensure_ascii=False, indent=2)) + '</pre>'
+                body += '<p><a href="' + html.escape(ingress + '/launcher') + '">Til Themerr</a></p></body></html>'
+                self.output(200, body.encode(), extra_headers={'Content-Security-Policy':
+                            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"}); return
             if path.path == '/connection-check':
                 # Read-only browser probe: no account fields, secrets, or state changes.
                 # Only request authorities are displayed; never cookies or URL paths.
@@ -178,7 +248,8 @@ def make_server(config_dir, token_path, address=('0.0.0.0', 8099)):
                         '<body style="font:18px system-ui;padding:32px;max-width:640px;margin:auto">'
                         '<h1>Themerr</h1><p>Åbn temamusik til Jellyfin i et separat vindue.</p>'
                         '<p><a target="_top" href="' + html.escape(prefix + '/authorize') + '">Åbn Themerr</a></p>'
-                        '<p>Brugerfladen bruger sin egen loginbeskyttelse.</p></body></html>').encode()
+                        '<p>Brugerfladen bruger sin egen loginbeskyttelse.</p><p><a target="_top" href="' +
+                        html.escape(ingress + '/organizer/') + '">Administrér filmmapper</a></p></body></html>').encode()
                 self.output(200, body)
                 return
             if not path.path.startswith('/ui/'):

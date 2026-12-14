@@ -1,5 +1,5 @@
 name: Themerr til Green
-version: "0.1.2"
+version: "0.2.0"
 slug: themerr_green
 description: Temamusik til Jellyfin med den aktuelle Themerr
 url: https://github.com/JMPjonas/test/tree/themerr-green
@@ -19,6 +19,8 @@ panel_title: Themerr
 panel_admin: true
 map:
   - type: app_config
+    read_only: false
+  - type: media
     read_only: false
 ports:
   9494/tcp: null

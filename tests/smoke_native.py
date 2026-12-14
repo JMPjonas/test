@@ -45,12 +45,15 @@ def run(binary):
         env = dict(os.environ, HA_THEMERR_EXECUTABLE=str(native),
                    HA_THEMERR_CONFIG_DIR=str(work / 'config'), HA_THEMERR_DATA_DIR=str(work / 'data'))
         cookies = {}
-        def request(path, method='GET', form=None, use_ingress=True, origin='https://test.example'):
+        def request(path, method='GET', form=None, use_ingress=True, origin='https://test.example', admin=False):
             # Reproduce HA Cloud: internal Host, external X-Forwarded-Host and
             # no Referer because HA unconditionally sets Referrer-Policy:no-referrer.
             headers = {'Host': '127.0.0.1:8123', 'X-Forwarded-Host': 'test.example', 'Origin': origin}
             if use_ingress:
                 headers['X-Ingress-Path'] = '/api/hassio_ingress/test'
+            if admin:
+                headers['X-Remote-User-Groups'] = 'system-admin,system-users'
+                headers['X-Remote-User-Id'] = 'test-only-user'
             if cookies:
                 headers['Cookie'] = '; '.join(k + '=' + v for k, v in cookies.items())
             body = urlencode(form) if form is not None else None
@@ -89,6 +92,13 @@ def run(binary):
                     raise RuntimeError('Readiness timeout')
                 assert request('/launcher', use_ingress=False)[0] == 403
                 assert request('/launcher')[0] == 200
+                assert request('/organizer/')[0] == 403
+                status, _, body = request('/organizer/', admin=True)
+                assert status == 200
+                organizer_form = Form(body.decode()).inputs
+                assert request('/organizer/', 'POST', {'csrf': 'invalid', 'action': 'preview'}, admin=True)[0] == 400
+                assert request('/organizer/', 'POST', {**organizer_form, 'action': 'preview'}, admin=True,
+                               origin='https://other.example')[0] == 400
                 status, headers, body = request('/ui/authorize')
                 assert status == 302, status
                 assert headers['location'] == PREFIX + '/setup'

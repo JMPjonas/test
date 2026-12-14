@@ -1,3 +1,10 @@
+# 0.2.0
+
+- Tilføjer en HA-administratorfunktion til at samle film i egne mapper.
+- Midlertidig adgang til medielageret. Funktionens filstier er låst til Film-mappen.
+- Laver flytteliste, kontrolaftryk, journal og backup af metadata/brugerstatus.
+- Kræver en verificeret prøveflytning før resten og kontrollerer alle brugeres status efter scanning.
+
 # 0.1.2
 
 - Bevarer Themerrs oprindelige same-origin-referrerpolitik i HTML-dokumentet,
