@@ -323,14 +323,26 @@ class Jellyfin:
         info = self.api('GET', '/System/Info')
         if info.get('Id', '').replace('-', '') != self.server_id.split(':')[-1]:
             raise ValueError('Forkert Jellyfin-server')
-        specification = self.api('GET', '/api-docs/openapi.json')
-        if 'post' not in specification.get('paths', {}).get('/UserItems/{itemId}/UserData', {}):
-            raise ValueError('Jellyfin tilbyder ikke den forventede brugerstatus-API')
         users = self.api('GET', '/Users')
         return {'created': datetime.now(timezone.utc).isoformat(), 'info': info,
                 'items': self.items(), 'users': [{'Id': u['Id'], 'Name': u['Name']} for u in users],
                 'userdata': {u['Id']: {i['Id']: i.get('UserData', {}) for i in self.items(u['Id'])} for u in users},
                 'libraries': self.api('GET', '/Library/VirtualFolders')}
+
+    def check_user_api(self, snapshot):
+        # A broken Swagger generator must not be mistaken for an unusable API.
+        # Exercise the documented update with the existing unchanged values, then
+        # verify every user's record, before any existing media file is moved.
+        if not snapshot['items']:
+            raise ValueError('Filmbiblioteket er tomt')
+        identity = snapshot['items'][0]['Id']
+        for user in snapshot['users']:
+            wanted = user_fields(snapshot['userdata'][user['Id']][identity])
+            self.api('POST', '/UserItems/' + identity + '/UserData', wanted, userId=user['Id'])
+        for user in snapshot['users']:
+            actual = next(x for x in self.items(user['Id']) if x['Id'] == identity)
+            if user_fields(actual.get('UserData', {})) != user_fields(snapshot['userdata'][user['Id']][identity]):
+                raise ValueError('Brugerstatus-API bevarede ikke de eksisterende værdier for ' + user['Name'])
 
     def paused(self, value=None):
         with closing(sqlite3.connect(self.database, timeout=30)) as connection:
@@ -442,6 +454,8 @@ class Organizer:
                     before = client.snapshot()
                     backup = self.directory / ('before-move-' + str(time.time_ns()) + '.json')
                     atomic_json(backup, before)
+                    self.update(phase='Afprøver lagring af uændret brugerstatus før flytning')
+                    client.check_user_api(before)
                     old_watch, old_paused = client.watch(), client.paused()
                     self.update(backup=str(backup), batch_groups=groups, old_watch=old_watch, old_paused=old_paused,
                                 phase='Sætter filovervågning og temabehandling på pause', pending_restore=True)

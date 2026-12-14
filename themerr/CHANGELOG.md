@@ -1,3 +1,8 @@
+# 0.2.1
+
+- Afprøver brugerstatus-API direkte med uændrede værdier, før filer flyttes.
+- En fejl i Jellyfins Swagger-generator blokerer ikke længere forhåndsvisning.
+
 # 0.2.0
 
 - Tilføjer en HA-administratorfunktion til at samle film i egne mapper.
