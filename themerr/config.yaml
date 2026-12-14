@@ -1,0 +1,32 @@
+name: Themerr til Green
+version: "0.1.0"
+slug: themerr_green
+description: Temamusik til Jellyfin med den aktuelle Themerr
+url: https://github.com/JMPjonas/test/tree/themerr-green
+arch:
+  - aarch64
+  - amd64
+startup: application
+boot: auto
+init: true
+stage: experimental
+timeout: 30
+ingress: true
+ingress_port: 8099
+ingress_entry: launcher
+panel_icon: mdi:music-box
+panel_title: Themerr
+panel_admin: true
+map:
+  - type: app_config
+    read_only: false
+ports:
+  9494/tcp: null
+  9495/tcp: null
+ports_description:
+  9494/tcp: Valgfri direkte HTTPS-adgang. Brug normalt Home Assistants webbrugerflade.
+  9495/tcp: Connector-katalog. Interne Home Assistant-apps kan nå dette uden en værtsport.
+backup: cold
+watchdog: http://[HOST]:8099/healthz
+options: {}
+schema: {}
