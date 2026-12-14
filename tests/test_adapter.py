@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'themerr'))
-from ingress import browser_headers, rewrite_json, rewrite_text
+from ingress import browser_headers, restore_document_policy, rewrite_json, rewrite_text
 from start import copy_logs, prepare
 
 
@@ -66,6 +66,12 @@ class RewriteTests(unittest.TestCase):
 
 
 class BrowserOriginTests(unittest.TestCase):
+    def test_native_document_policy_is_restored(self):
+        page = '<html><head><title>Themerr</title></head><body></body></html>'
+        restored = restore_document_policy(page, 'same-origin')
+        self.assertIn('<head><meta name="referrer" content="same-origin">', restored)
+        self.assertEqual(restore_document_policy(page, 'no-referrer'), page)
+
     def test_home_assistant_no_referrer_and_forwarded_host(self):
         headers, host = browser_headers({'Host': '127.0.0.1:8123',
                                         'X-Forwarded-Host': 'test.example',

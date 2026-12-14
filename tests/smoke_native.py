@@ -97,6 +97,7 @@ def run(binary):
                 assert headers['x-frame-options'] == 'DENY'
                 assert "frame-ancestors 'none'" in headers['content-security-policy']
                 form = Form(body.decode())
+                assert '<meta name="referrer" content="same-origin">' in body.decode()
                 assert 'username' in form.inputs and 'password' in form.inputs
                 for asset in form.assets:
                     assert asset.startswith(PREFIX + '/'), asset
@@ -104,6 +105,7 @@ def run(binary):
                 form.inputs.update(username='adapter-test', password=secrets.token_urlsafe(24))
                 form.inputs['confirm_password'] = form.inputs['password']
                 assert request('/ui/setup', 'POST', form.inputs, origin='https://evil.example')[0] == 400
+                assert request('/ui/setup', 'POST', form.inputs, origin='null')[0] == 400
                 status, headers, _ = request('/ui/setup', 'POST', form.inputs)
                 assert status == 302, status
                 status, _, body = request('/ui/')

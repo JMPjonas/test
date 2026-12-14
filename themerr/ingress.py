@@ -87,6 +87,19 @@ def rewrite_json(value, prefix):
     return value
 
 
+def restore_document_policy(text, policy):
+    """Restore Themerr's own same-origin policy in HTML, after HA rewrites headers.
+
+    With HA's no-referrer header, Chromium navigation forms can send Origin:null
+    as well as no Referer. A document-level policy restores native behavior for
+    this document only. Cross-origin referrers remain suppressed.
+    """
+    if policy == 'same-origin':
+        return re.sub(r'(<head\b[^>]*>)',
+                      r'\1<meta name="referrer" content="same-origin">', text, count=1, flags=re.I)
+    return text
+
+
 def make_server(config_dir, token_path, address=('0.0.0.0', 8099)):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
@@ -122,6 +135,43 @@ def make_server(config_dir, token_path, address=('0.0.0.0', 8099)):
                 return
             prefix = ingress + '/ui'
             path = urlsplit(self.path)
+            if path.path == '/connection-check':
+                # Read-only browser probe: no account fields, secrets, or state changes.
+                # Only request authorities are displayed; never cookies or URL paths.
+                mode = parse_qs(path.query).get('mode', ['app'])[-1]
+                policy = '<meta name="referrer" content="same-origin">' if mode == 'app' else ''
+                def safe_origin(value):
+                    if not value:
+                        return '(missing)'
+                    try:
+                        parsed = urlsplit(value)
+                        return parsed.scheme + '://' + parsed.netloc if parsed.netloc else '(opaque/null)'
+                    except ValueError:
+                        return '(invalid)'
+                report = {
+                    'Host': self.headers.get('Host', '(missing)'),
+                    'X-Forwarded-Host': self.headers.get('X-Forwarded-Host', '(missing)'),
+                    'Origin': safe_origin(self.headers.get('Origin')),
+                    'Referer origin': safe_origin(self.headers.get('Referer')),
+                }
+                verdict = 'Klar til kontrol'
+                if self.command == 'POST':
+                    try:
+                        browser_headers(self.headers, self.command)
+                        verdict = 'Browserkontrol godkendt'
+                    except ValueError:
+                        verdict = 'Browserkontrol afvist'
+                body = ('<!doctype html><html lang="da"><head><meta charset="utf-8">' + policy +
+                        '<title>Forbindelseskontrol</title></head><body><h1>' + verdict + '</h1><pre>' +
+                        html.escape(json.dumps(report, indent=2)) + '</pre><form method="post" action="' +
+                        html.escape(ingress + '/connection-check?mode=' + mode) +
+                        '"><button type="submit">Kontrollér forbindelsen</button></form><p><a href="' +
+                        html.escape(ingress + '/connection-check?mode=ha') + '">Home Assistant-standard</a></p>' +
+                        '<p><a href="' + html.escape(ingress + '/connection-check?mode=app') +
+                        '">Themerr-politik</a></p><p><a href="' + html.escape(ingress + '/launcher') +
+                        '">Til Themerr</a></p></body></html>').encode()
+                self.output(200, body)
+                return
             if path.path in ('/', '/launcher'):
                 body = ('<!doctype html><html lang="da"><meta charset="utf-8"><meta name="viewport" '
                         'content="width=device-width, initial-scale=1"><title>Themerr</title>'
@@ -175,6 +225,9 @@ def make_server(config_dir, token_path, address=('0.0.0.0', 8099)):
             content_type = next((v for k, v in response_headers if k.lower() == 'content-type'), '')
             if any(kind in content_type for kind in ('text/html', 'javascript', 'text/css')):
                 result = rewrite_text(result.decode('utf-8'), prefix, host).encode()
+                if 'text/html' in content_type:
+                    policy = next((v for k, v in response_headers if k.lower() == 'referrer-policy'), '')
+                    result = restore_document_policy(result.decode('utf-8'), policy).encode()
             elif 'application/json' in content_type:
                 try:
                     result = json.dumps(rewrite_json(json.loads(result), prefix)).encode()

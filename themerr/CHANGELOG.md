@@ -1,3 +1,10 @@
+# 0.1.2
+
+- Bevarer Themerrs oprindelige same-origin-referrerpolitik i HTML-dokumentet,
+  så browserens navigationsformularer fungerer gennem Home Assistant.
+- Tilføjer en læsebaseret forbindelseskontrol uden kontofelter eller hemmeligheder.
+- Normal SIGTERM ved stop/backup rapporteres som normal afslutning.
+
 # 0.1.1
 
 - Retter kontoopsætning og andre formularer gennem Home Assistant Cloud.

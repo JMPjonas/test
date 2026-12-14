@@ -93,7 +93,8 @@ def main():
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     try:
-        return child.wait()
+        result = child.wait()
+        return 0 if result == -signal.SIGTERM else result
     finally:
         server.shutdown()
 
