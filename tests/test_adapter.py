@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'themerr'))
-from ingress import rewrite_json, rewrite_text
+from ingress import browser_headers, rewrite_json, rewrite_text
 from start import copy_logs, prepare
 
 
@@ -63,6 +63,36 @@ class RewriteTests(unittest.TestCase):
         source = {'path': '/media/Film', 'redirect': '/servers'}
         self.assertEqual(rewrite_json(source, self.prefix),
                          {'path': '/media/Film', 'redirect': self.prefix + '/servers'})
+
+
+class BrowserOriginTests(unittest.TestCase):
+    def test_home_assistant_no_referrer_and_forwarded_host(self):
+        headers, host = browser_headers({'Host': '127.0.0.1:8123',
+                                        'X-Forwarded-Host': 'test.example',
+                                        'Origin': 'https://test.example'}, 'POST')
+        self.assertEqual(host, 'test.example')
+        self.assertEqual(headers['Host'], 'test.example')
+        self.assertEqual(headers['Referer'], 'https://test.example/')
+
+    def test_origin_and_referer_must_both_match(self):
+        for extra in ({}, {'Origin': 'null'}, {'Origin': 'https://evil.example'},
+                      {'Referer': 'https://evil.example/'},
+                      {'Origin': 'https://test.example', 'Referer': 'https://evil.example/'},
+                      {'Origin': 'https://test.example:8443'},
+                      {'Origin': 'http://test.example'},
+                      {'Origin': 'https://test.example/path'}):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                browser_headers({'Host': 'test.example', **extra}, 'POST')
+
+    def test_host_lists_and_url_injection_rejected(self):
+        for host in ('test.example,evil.example', 'user@test.example', 'test.example/path',
+                     'test.example:bad', 'https://test.example'):
+            with self.subTest(host=host), self.assertRaises(ValueError):
+                browser_headers({'Host': host}, 'GET')
+
+    def test_matching_referer_works_without_origin(self):
+        headers, _ = browser_headers({'Host': 'test.example', 'Referer': 'https://test.example/ui/setup'}, 'POST')
+        self.assertEqual(headers['Referer'], 'https://test.example/ui/setup')
 
 
 if __name__ == '__main__':

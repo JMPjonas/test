@@ -37,6 +37,8 @@ og den eksterne lydkilde; installation garanterer ikke musik til enhver film.
 
 - Officielt Themerr-image er fastlåst med SHA-256 og understøtter aarch64/amd64.
 - Native administratorlogin, CSRF, HTTPS og framebeskyttelse bevares.
+- Home Assistants `no-referrer` håndteres med streng kontrol af browserens Origin
+  mod den betroede ingress-vært, før native Themerr modtager en tilsvarende Referer.
 - Home Assistant-ingress er obligatorisk; ingen porte publiceres som standard.
 - Indstillinger/database/certifikater gemmes i `/config`. Krypteringsnøglen og
   den kortvarige opsætningsnøgle ligger separat i privat `/data/secrets`.

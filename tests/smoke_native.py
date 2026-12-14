@@ -46,7 +46,9 @@ def run(binary):
                    HA_THEMERR_CONFIG_DIR=str(work / 'config'), HA_THEMERR_DATA_DIR=str(work / 'data'))
         cookies = {}
         def request(path, method='GET', form=None, use_ingress=True, origin='https://test.example'):
-            headers = {'Host': 'test.example', 'Origin': origin, 'Referer': origin + PREFIX + path[3:]}
+            # Reproduce HA Cloud: internal Host, external X-Forwarded-Host and
+            # no Referer because HA unconditionally sets Referrer-Policy:no-referrer.
+            headers = {'Host': '127.0.0.1:8123', 'X-Forwarded-Host': 'test.example', 'Origin': origin}
             if use_ingress:
                 headers['X-Ingress-Path'] = '/api/hassio_ingress/test'
             if cookies:

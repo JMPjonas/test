@@ -22,6 +22,49 @@ HOP_HEADERS = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authoriz
                'te', 'trailers', 'transfer-encoding', 'upgrade', 'content-length'}
 
 
+def authority(value):
+    """Accept one HTTPS authority, never a URL, userinfo, or forwarded-host list."""
+    if not value or not re.fullmatch(r'[A-Za-z0-9.:[\]-]+', value):
+        raise ValueError('Invalid ingress host')
+    parsed = urlsplit('https://' + value)
+    if not parsed.hostname or parsed.username or parsed.password or parsed.path or parsed.query or parsed.fragment:
+        raise ValueError('Invalid ingress host')
+    return parsed.hostname.lower(), parsed.port or 443
+
+
+def browser_headers(incoming, method):
+    """Bridge HA's no-referrer policy without bypassing browser-origin or CSRF checks.
+
+    Called only after validating the Supervisor source address and ingress path.
+    HA replaces the response Referrer-Policy with no-referrer. Unsafe browser
+    requests still carry Origin. Require that to match the trusted ingress host
+    before providing the equivalent HTTPS referer to native Themerr. The native
+    signed CSRF token and authenticated session remain mandatory.
+    """
+    lower = {key.lower(): value for key, value in incoming.items()}
+    host = lower.get('x-forwarded-host') or lower.get('host', '')
+    expected = authority(host)
+    headers = {key: value for key, value in incoming.items()
+               if key.lower() not in HOP_HEADERS | {'accept-encoding', 'x-ingress-path', 'host'}}
+    headers['Host'] = host
+    headers['Accept-Encoding'] = 'identity'
+    if method not in ('GET', 'HEAD', 'OPTIONS', 'TRACE'):
+        origin = lower.get('origin')
+        referer = lower.get('referer')
+        if not origin and not referer:
+            raise ValueError('A same-origin browser request is required')
+        for value, is_origin in ((origin, True), (referer, False)):
+            if not value:
+                continue
+            parsed = urlsplit(value)
+            if (parsed.scheme != 'https' or authority(parsed.netloc) != expected or
+                    (is_origin and (parsed.path not in ('', '/') or parsed.query or parsed.fragment))):
+                raise ValueError('A same-origin browser request is required')
+        if not referer:
+            headers['Referer'] = 'https://' + host + '/'
+    return headers, host
+
+
 def rewrite_text(text, prefix, host):
     text = URL_LITERAL.sub(lambda m: m[1] + prefix + m[2], text)
     text = ROOT_ATTR.sub(lambda m: m[1] + prefix + '/', text)
@@ -113,12 +156,10 @@ def make_server(config_dir, token_path, address=('0.0.0.0', 8099)):
                 self.output(413, b'Request too large', 'text/plain')
                 return
             body = self.rfile.read(length) if length else None
-            headers = {key: value for key, value in self.headers.items()
-                       if key.lower() not in HOP_HEADERS | {'accept-encoding', 'x-ingress-path'}}
-            headers['Accept-Encoding'] = 'identity'
-            host = self.headers.get('Host', 'localhost')
-            if not re.fullmatch(r'[A-Za-z0-9.:[\]-]+', host):
-                self.output(400, b'Invalid host', 'text/plain')
+            try:
+                headers, host = browser_headers(self.headers, self.command)
+            except ValueError:
+                self.output(400, b'A same-origin browser request is required', 'text/plain')
                 return
             # Native CSRF validation checks Origin/Referer path-independent.
             try:
