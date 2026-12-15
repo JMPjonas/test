@@ -397,6 +397,10 @@ class Organizer:
                 snapshot = client.snapshot()
                 snapshot_path = self.directory / ('snapshot-' + str(time.time_ns()) + '.json')
                 atomic_json(snapshot_path, snapshot)
+                # Read-only diagnostics stay in private app state, never source code.
+                self.update(root=str(self.root), worker_uid=os.getuid(), root_exists=self.root.exists(),
+                            root_is_directory=self.root.is_dir(),
+                            available_media=[p.name for p in Path('/media').iterdir()] if Path('/media').is_dir() else [])
                 filesystem_probe(self.root)
                 self.update(phase='Undersøger film og tilhørende filer')
                 plan = plan_movies(self.root, snapshot['items'])

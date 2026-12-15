@@ -1,3 +1,7 @@
+# 0.2.3
+
+- Viser læsebaseret kontrol af mediemappens sti og tilgængelighed i den private administratorvisning.
+
 # 0.2.2
 
 - Flyttefunktionen understøtter root-ejede mediediske uden at ændre deres ejerskab.
