@@ -77,6 +77,12 @@ def main():
             os.chown(directory, 1000, 1000)
         for path in (key_path, config_dir / 'config.ini'):
             os.chown(path, 1000, 1000)
+        # A queued, HA-admin-authorized migration is a single bounded process,
+        # with no HTTP listener. It exits after that one job (maximum 30 minutes).
+        # Both HTTP and native Themerr then run with their usual low privileges.
+        if (data_dir / 'movie-organization/root-job.json').is_file():
+            subprocess.Popen([sys.executable, str(Path(__file__).with_name('movie_organizer.py')),
+                              '--run-queued', str(config_dir), str(data_dir)], close_fds=True)
         os.setgroups([])
         os.setgid(1000)
         os.setuid(1000)

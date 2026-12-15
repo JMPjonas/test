@@ -13,9 +13,10 @@ import json
 import os
 from pathlib import Path
 import re
-import secrets
+import signal
 import sqlite3
 import stat
+import sys
 import threading
 import time
 from urllib.error import HTTPError
@@ -33,6 +34,7 @@ def atomic_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = path.with_suffix('.tmp')
     fd = os.open(temporary, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    if os.getuid() == 0: os.fchown(fd, 1000, 1000)
     with os.fdopen(fd, 'w') as stream:
         json.dump(data, stream, ensure_ascii=False, indent=2)
         stream.flush(); os.fsync(stream.fileno())
@@ -81,31 +83,14 @@ def rename_no_replace(source, destination):
 
 
 def filesystem_probe(root):
-    """Check the actual media mount before moving any existing user file."""
-    directory = guarded(root, Path(root) / ('.themerr-move-check-' + secrets.token_hex(8)))
-    directory.mkdir()
-    source, target = directory / 'source', directory / 'target'
-    try:
-        source.write_bytes(b'Themerr filesystem check')
-        target.write_bytes(b'Existing destination')
-        try:
-            rename_no_replace(source, target)
-        except FileExistsError:
-            pass
-        else:
-            raise RuntimeError('Disken beskytter ikke mod overskrivning')
-        if target.read_bytes() != b'Existing destination':
-            raise RuntimeError('Disken overskrev en eksisterende fil')
-        target.unlink()
-        before = fingerprint(source)
-        rename_no_replace(source, target)
-        if fingerprint(target) != before:
-            raise RuntimeError('Disken bevarede ikke filens kontrolaftryk')
-        rename_no_replace(target, source)
-    finally:
-        for path in (source, target):
-            if path.exists(): path.unlink()
-        directory.rmdir()
+    """Read-only mount checks; the pilot verifies real rename support.
+
+    The user requires that nothing on the HDD be deleted, including test files
+    and empty directories, so this check creates no disposable media data.
+    """
+    root = guarded(root, root)
+    if not os.access(root, os.W_OK) or os.statvfs(root).f_flag & os.ST_RDONLY:
+        raise PermissionError('Filmmappen kan ikke skrives med appens aktuelle rettigheder')
 
 
 def plan_movies(root, items):
@@ -186,9 +171,11 @@ class MoveJournal:
     def __init__(self, root, path):
         self.root, self.path = Path(root), Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.getuid() == 0: os.chown(self.path.parent, 1000, 1000)
 
     def log(self, event):
         fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+        if os.getuid() == 0: os.fchown(fd, 1000, 1000)
         with os.fdopen(fd, 'a') as stream:
             stream.write(json.dumps(event, ensure_ascii=False) + '\n'); stream.flush(); os.fsync(stream.fileno())
 
@@ -225,8 +212,7 @@ class MoveJournal:
             for entry in reversed(done):
                 rename_no_replace(entry['target'], entry['source'])
                 self.log({'event': 'rolled_back', **entry})
-            try: folder.rmdir()
-            except OSError: pass
+            # Preserve even empty directories: no deletion on the media disk.
             raise
 
     def rollback(self):
@@ -243,23 +229,12 @@ class MoveJournal:
                 continue
             if source.exists() or not target.exists() or fingerprint(target) != {key: record[key] for key in ('size', 'mtime_ns', 'sample')}:
                 raise ValueError('Tilbagerulning kræver kontrol: ' + target.name)
-        recovery = self.path.parent / 'recovered-generated-nfo'
-        for record in reversed(records):
-            if record['event'] == 'nfo':
-                path = guarded(self.root, record['path'])
-                if path.exists() and path.read_bytes() == record['data'].encode():
-                    recovery.mkdir(exist_ok=True, mode=0o700)
-                    backup = recovery / (hashlib.sha256(str(path).encode()).hexdigest() + '.nfo')
-                    backup.write_bytes(path.read_bytes()); path.unlink()
+        # Generated NFO files and empty folders are also retained on rollback.
         for record in reversed(list(moves.values())):
             source, target = guarded(self.root, record['source']), guarded(self.root, record['target'])
             if source.exists() and not target.exists(): continue
             rename_no_replace(target, source)
             self.log({'event': 'rolled_back', **{k: v for k, v in record.items() if k != 'event'}})
-        for record in reversed(records):
-            if record['event'] == 'mkdir':
-                try: guarded(self.root, record['path']).rmdir()
-                except OSError: pass
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -373,27 +348,38 @@ def user_fields(value):
 
 
 class Organizer:
-    def __init__(self, config_dir, data_dir, root=None, client_factory=Jellyfin):
+    def __init__(self, config_dir, data_dir, root=None, client_factory=Jellyfin, deferred=False):
         self.config_dir, self.data_dir = Path(config_dir), Path(data_dir)
         self.root = Path(root) if root is not None else None
         self.directory = self.data_dir / 'movie-organization'
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.getuid() == 0: os.chown(self.directory, 1000, 1000)
         self.state_path = self.directory / 'status.json'
         self.plan_path = self.directory / 'plan.json'
         self.client_factory = client_factory
+        self.deferred = deferred
         self.lock = threading.Lock()
         self.state = json.loads(self.state_path.read_text()) if self.state_path.exists() else {'phase': 'Ikke startet'}
-        if self.state.get('running'):
-            self.state.update(running=False, phase='Afbrudt — kontrollér journal før næste flytning')
 
     def update(self, **values):
         self.state.update(values); atomic_json(self.state_path, self.state)
 
     def start(self, action, digest=''):
+        self.public_state()
         if action not in ('preview', 'pilot', 'apply', 'reconcile', 'rollback'):
             raise ValueError('Ukendt handling')
         if action == 'preview' and self.state.get('error') and self.state.get('completed'):
             raise ValueError('Tidligere flytning skal kontrolleres før en ny flytteliste')
+        if self.state.get('running') or self.state.get('pending_root_job'):
+            raise ValueError('En opgave kører eller afventer appgenstart')
+        if self.deferred:
+            request = {'action': action, 'digest': digest, 'created': time.time()}
+            path = self.directory / 'root-job.json'
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, 'w') as stream:
+                json.dump(request, stream); stream.flush(); os.fsync(stream.fileno())
+            self.update(phase='Afventer genstart af Themerr-appen', pending_root_job=True, action=action, error=None)
+            return
         if not self.lock.acquire(blocking=False):
             raise ValueError('En opgave kører allerede')
         self.update(running=True, action=action, error=None)
@@ -528,6 +514,13 @@ class Organizer:
         self.update(verified=len(mapping), restored_records=changes, verified_users=len(before['users']))
 
     def public_state(self):
+        if self.deferred and self.state_path.exists():
+            self.state = json.loads(self.state_path.read_text())
+            if self.state.get('running') and self.state.get('worker_pid'):
+                try: os.kill(self.state['worker_pid'], 0)
+                except ProcessLookupError:
+                    self.update(running=False, phase='Flytteprocessen er afsluttet — kontrollér journal', error='Afbrudt job')
+                except PermissionError: pass
         result = dict(self.state)
         result.pop('batch_groups', None)
         return result
@@ -539,3 +532,33 @@ class Organizer:
                 'dedicated': plan['dedicated'], 'digest': plan['digest'], 'skipped': plan['skipped'],
                 'groups': [{'title': g['title'], 'from': g['source_movie'], 'to': g['target_movie'],
                             'files': [f['source'] for f in g['files']]} for g in plan['groups']]}
+
+
+def run_queued(config_dir, data_dir):
+    """One fixed-purpose job; no listener, shell, arbitrary operation or host access."""
+    directory = Path(data_dir) / 'movie-organization'
+    request_path = directory / 'root-job.json'
+    info = request_path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 1000 or info.st_size > 16384:
+        raise ValueError('Ugyldig flyttebestilling')
+    request = json.loads(request_path.read_text())
+    if request.get('action') not in ('preview', 'pilot', 'apply', 'reconcile', 'rollback') or not 0 <= time.time() - request.get('created', 0) <= 900:
+        raise ValueError('Ugyldig eller udløbet flyttebestilling')
+    os.replace(request_path, directory / ('job-' + str(time.time_ns()) + '.json'))
+    organizer = Organizer(config_dir, data_dir)
+    def expired(signum, frame):
+        raise TimeoutError('Flyttejobbets tidsgrænse er nået; journal og filer er bevaret')
+    signal.signal(signal.SIGALRM, expired)
+    signal.alarm(1800)
+    organizer.lock.acquire()
+    organizer.update(running=True, pending_root_job=False, worker_pid=os.getpid(), error=None)
+    try:
+        organizer.worker(request['action'], request.get('digest', ''))
+    finally:
+        signal.alarm(0)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 4 or sys.argv[1] != '--run-queued':
+        raise SystemExit('Only a queued Home Assistant administrator job is supported')
+    run_queued(sys.argv[2], sys.argv[3])

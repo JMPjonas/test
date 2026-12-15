@@ -47,7 +47,7 @@ class FileMigrationTests(unittest.TestCase):
         self.journal.rollback()
         self.assertEqual(a.read_bytes(), b'video-data')
         self.assertTrue((self.root / 'Alpha.da.srt').exists())
-        self.assertFalse((self.root / 'Alpha').exists())
+        self.assertTrue((self.root / 'Alpha/Alpha.nfo').exists())
 
     def test_longest_video_stem_owns_sidecar(self):
         a, b = self.put('Film.mkv'), self.put('Film.1080p.mkv')
@@ -97,10 +97,24 @@ class FileMigrationTests(unittest.TestCase):
         with patch.object(module, 'rename_no_replace', fail_second):
             with self.assertRaises(OSError): self.journal.move(group)
         self.assertTrue(p.exists()); self.assertEqual(sub.read_bytes(), b'subtitle')
-        self.assertFalse((self.root / 'Alpha').exists())
+        self.assertTrue((self.root / 'Alpha').is_dir())
 
 
 class UserStateTests(unittest.TestCase):
+    def test_deferred_job_does_not_elevate_or_execute_in_http_process(self):
+        with tempfile.TemporaryDirectory() as work:
+            service = Organizer(Path(work) / 'config', Path(work) / 'data', deferred=True)
+            with patch.object(Organizer, 'worker') as worker:
+                service.start('preview')
+                worker.assert_not_called()
+                request = service.directory / 'root-job.json'
+                self.assertEqual(json.loads(request.read_text())['action'], 'preview')
+                self.assertTrue(service.public_state()['pending_root_job'])
+                with self.assertRaises(ValueError): service.start('preview')
+                module.run_queued(service.config_dir, service.data_dir)
+                self.assertFalse(request.exists())
+                worker.assert_called_once_with('preview', '')
+
     def test_existing_encrypted_connection_is_reused_privately(self):
         from cryptography.fernet import Fernet
         with tempfile.TemporaryDirectory() as work:

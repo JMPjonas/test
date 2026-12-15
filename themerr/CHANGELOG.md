@@ -1,3 +1,10 @@
+# 0.2.2
+
+- Flyttefunktionen understøtter root-ejede mediediske uden at ændre deres ejerskab.
+- Native Themerr kører fortsat som den normale bruger uden ekstra rettigheder.
+- Webbrugerfladen kører fortsat uden systemrettigheder. Et HA-adminbestilt job udføres af en separat proces ved appgenstart og afsluttes efter dette ene job, højst 30 minutter.
+- Sletter aldrig filer eller mapper på mediedisken, heller ikke prøvefiler, genererede NFO-filer eller tomme mapper ved tilbagerulning.
+
 # 0.2.1
 
 - Afprøver brugerstatus-API direkte med uændrede værdier, før filer flyttes.

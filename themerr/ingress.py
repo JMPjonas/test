@@ -104,7 +104,7 @@ def restore_document_policy(text, policy):
 
 
 def make_server(config_dir, token_path, address=('0.0.0.0', 8099)):
-    organizer = Organizer(config_dir, token_path.parent.parent)
+    organizer = Organizer(config_dir, token_path.parent.parent, deferred=True)
     class Handler(BaseHTTPRequestHandler):
         protocol_version = 'HTTP/1.1'
 
@@ -172,7 +172,7 @@ def make_server(config_dir, token_path, address=('0.0.0.0', 8099)):
                 if self.command not in ('GET', 'HEAD'):
                     self.output(405, b'Method not allowed', 'text/plain'); return
                 state, plan = organizer.public_state(), organizer.public_plan()
-                refresh = '<meta http-equiv="refresh" content="10">' if state.get('running') else ''
+                refresh = '<meta http-equiv="refresh" content="10">' if state.get('running') or state.get('pending_root_job') else ''
                 def form(action, label):
                     return ('<form method="post"><input type="hidden" name="csrf" value="' + nonce +
                             '"><input type="hidden" name="digest" value="' + html.escape(plan['digest'] if plan else '') +
@@ -184,7 +184,9 @@ def make_server(config_dir, token_path, address=('0.0.0.0', 8099)):
                         'table{width:100%;table-layout:fixed}pre{white-space:pre-wrap}</style></head><body><h1>Filmmapper</h1>'
                         '<p>Kun den konfigurerede filmmappe. Ingen overskrivning. Brugerstatus gemmes før flytning.</p>'
                         '<h2>' + html.escape(state.get('phase', '')) + '</h2><pre>' + html.escape(json.dumps(state, ensure_ascii=False, indent=2)) + '</pre>')
-                if not state.get('running'):
+                if state.get('pending_root_job'):
+                    body += '<p>Genstart Themerr-appen fra Home Assistants appindstillinger. Kun det bestilte flyttejob får systemrettigheder og afslutter sig derefter.</p>'
+                if not state.get('running') and not state.get('pending_root_job'):
                     body += form('preview', 'Lav flytteliste og sikkerhedskopi')
                     if plan:
                         body += form('pilot', 'Prøveflyt én film og kontrollér brugerstatus')
